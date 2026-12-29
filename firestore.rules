@@ -1,0 +1,120 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Hardened reusable primitives
+    function isValidId(id) {
+      return id is string
+        && id.size() >= 1
+        && id.size() <= 128
+        && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidDateString(value) {
+      return value is string
+        && value.size() == 10
+        && value.matches('^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$');
+    }
+
+    function isValidMonthKey(value) {
+      return value is string
+        && value.size() == 7
+        && value.matches('^\\d{4}-(0[1-9]|1[0-2])$');
+    }
+
+    function isValidStatus(value) {
+      return value is string
+        && value in ['Pending', 'In Progress', 'Done'];
+    }
+
+    function isValidTaskLog(data) {
+      return data.keys().hasAll([
+          'name',
+          'task',
+          'date',
+          'monthKey',
+          'status',
+          'notes',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'name',
+          'task',
+          'date',
+          'monthKey',
+          'status',
+          'notes',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 80
+        && data.task is string
+        && data.task.size() >= 1
+        && data.task.size() <= 300
+        && isValidDateString(data.date)
+        && isValidMonthKey(data.monthKey)
+        && data.date[0:7] == data.monthKey
+        && isValidStatus(data.status)
+        && data.notes is string
+        && data.notes.size() <= 1000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Shared TaskLedger collection (zero sign-in required per explicit user preference).
+    // Strictly enforces schema shape, size caps, date/month coherence, status enum,
+    // immutable createdAt, bounded list queries, and server-side timestamps.
+    // No PII fields are stored in this collection.
+    match /taskLogs/{logId} {
+      allow get: if isValidId(logId);
+
+      allow list: if request.query.limit != null
+        && request.query.limit <= 500
+        && existing().date >= '1900-01-01'
+        && existing().date <= '2199-12-31';
+
+      allow create: if isValidId(logId)
+        && isValidTaskLog(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(logId)
+        && isValidTaskLog(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Quick status cycle
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          ||
+          // Action: Edit entry details
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name',
+            'task',
+            'date',
+            'monthKey',
+            'status',
+            'notes',
+            'updatedAt'
+          ])
+        );
+
+      allow delete: if isValidId(logId);
+    }
+  }
+}

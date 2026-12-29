@@ -1,0 +1,76 @@
+{
+  "entities": {
+    "TaskLog": {
+      "title": "TaskLog",
+      "description": "A single entry in the shared monthly task log book.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Person responsible or submitter name.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "task": {
+          "type": "string",
+          "description": "Concise task description or action item.",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "date": {
+          "type": "string",
+          "description": "Task date in ISO YYYY-MM-DD format.",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$"
+        },
+        "monthKey": {
+          "type": "string",
+          "description": "Derived YYYY-MM key matching the prefix of date.",
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^\\d{4}-(0[1-9]|1[0-2])$"
+        },
+        "status": {
+          "type": "string",
+          "description": "Current workflow state of the task.",
+          "enum": ["Pending", "In Progress", "Done"]
+        },
+        "notes": {
+          "type": "string",
+          "description": "Optional remarks or additional context.",
+          "minLength": 0,
+          "maxLength": 1000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-assigned creation timestamp (immutable)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-assigned last update timestamp."
+        }
+      },
+      "required": [
+        "name",
+        "task",
+        "date",
+        "monthKey",
+        "status",
+        "notes",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/taskLogs/{logId}": {
+      "schema": {
+        "$ref": "#/entities/TaskLog"
+      },
+      "description": "Shared monthly task log book entries accessible without sign-in per user requirement, strictly schema-validated."
+    }
+  }
+}
