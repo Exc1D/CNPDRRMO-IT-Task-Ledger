@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { Check, Loader2, Plus, X } from 'lucide-react';
 import {
+  formatDisplayDate,
   getTodayISO,
   SCHEMA_LIMITS,
   TASK_STATUSES,
@@ -17,7 +18,11 @@ interface TaskDrawerProps {
   editingTask: TaskLog | null;
   knownNames: string[];
   onClose: () => void;
-  onSave: (input: TaskLogInput, existingId: string | null) => Promise<void>;
+  onSave: (
+    input: TaskLogInput,
+    existingTask: TaskLog | null,
+    changeRemark?: string,
+  ) => Promise<void>;
 }
 
 const EMPTY_FORM = (): TaskLogInput => ({
@@ -36,11 +41,15 @@ export function TaskDrawer({
   onSave,
 }: TaskDrawerProps) {
   const [form, setForm] = useState<TaskLogInput>(EMPTY_FORM);
+  const [changeRemark, setChangeRemark] = useState('');
   const [errors, setErrors] = useState<TaskValidationErrors>({});
   const [submitting, setSubmitting] = useState(false);
   const [savePhase, setSavePhase] = useState<'idle' | 'saving' | 'saved'>('idle');
   const [sheetKey, setSheetKey] = useState(0);
   const nameRef = useRef<HTMLInputElement>(null);
+
+  const statusChanged =
+    editingTask !== null && form.status !== editingTask.status;
 
   useEffect(() => {
     if (open) {
@@ -55,6 +64,7 @@ export function TaskDrawer({
       } else {
         setForm(EMPTY_FORM());
       }
+      setChangeRemark('');
       setErrors({});
       setSavePhase('idle');
       setSheetKey((k) => k + 1);
@@ -75,14 +85,29 @@ export function TaskDrawer({
     field: K,
     value: TaskLogInput[K],
   ) => {
-    setForm((prev) => ({ ...prev, [field]: value }));
+    setForm((prev) => {
+      const next = { ...prev, [field]: value };
+      // When changing status while editing, gently default date to today
+      if (
+        field === 'status' &&
+        editingTask &&
+        value !== editingTask.status &&
+        prev.date === editingTask.date
+      ) {
+        next.date = getTodayISO();
+      }
+      return next;
+    });
     if (errors[field]) {
       setErrors((prev) => ({ ...prev, [field]: undefined }));
     }
   };
 
   const handleSubmit = async (addAnother: boolean) => {
-    const validation = validateTaskInput(form);
+    const validation = validateTaskInput(form, {
+      requireRemark: statusChanged,
+      changeRemark,
+    });
     if (Object.keys(validation).length > 0) {
       setErrors(validation);
       return;
@@ -91,7 +116,11 @@ export function TaskDrawer({
     setSubmitting(true);
     setSavePhase('saving');
     try {
-      await onSave(form, editingTask ? editingTask.id : null);
+      await onSave(
+        form,
+        editingTask,
+        statusChanged ? changeRemark : undefined,
+      );
       setSavePhase('saved');
 
       if (addAnother && !editingTask) {
@@ -103,6 +132,7 @@ export function TaskDrawer({
             status: 'Pending',
             notes: '',
           }));
+          setChangeRemark('');
           setErrors({});
           setSavePhase('idle');
           setSheetKey((k) => k + 1);
@@ -158,7 +188,7 @@ export function TaskDrawer({
                 </h2>
                 <p className="text-xs text-slate-500 mt-0.5">
                   {editingTask
-                    ? 'Update the details and save directly to the cloud log.'
+                    ? 'Changing status archives the previous entry automatically.'
                     : 'Sorted automatically by month once saved.'}
                 </p>
               </div>
@@ -209,16 +239,16 @@ export function TaskDrawer({
                       ref={nameRef}
                       id="ledger-name-input"
                       type="text"
-                      list="taskledger-known-names"
+                      list="it-log-book-known-names"
                       maxLength={SCHEMA_LIMITS.nameMax}
                       value={form.name}
                       onChange={(e) => updateField('name', e.target.value)}
-                      placeholder="e.g., Maya Santos"
+                      placeholder="e.g., David Aviado"
                       className={`w-full px-3 py-2 text-sm bg-white border rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-700/15 focus:border-blue-700 transition-colors ${
                         errors.name ? 'border-red-400' : 'border-slate-200'
                       }`}
                     />
-                    <datalist id="taskledger-known-names">
+                    <datalist id="it-log-book-known-names">
                       {knownNames.map((n) => (
                         <option key={n} value={n} />
                       ))}
@@ -261,12 +291,21 @@ export function TaskDrawer({
 
                   {/* Date */}
                   <div>
-                    <label
-                      htmlFor="ledger-date-input"
-                      className="block text-xs font-medium text-slate-700 mb-1.5"
-                    >
-                      Date <span className="text-blue-700">*</span>
-                    </label>
+                    <div className="flex items-center justify-between mb-1.5">
+                      <label
+                        htmlFor="ledger-date-input"
+                        className="text-xs font-medium text-slate-700"
+                      >
+                        Date <span className="text-blue-700">*</span>
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => updateField('date', getTodayISO())}
+                        className="text-[11px] font-medium text-blue-700 hover:text-blue-800 cursor-pointer"
+                      >
+                        Today
+                      </button>
+                    </div>
                     <input
                       id="ledger-date-input"
                       type="date"
@@ -326,34 +365,92 @@ export function TaskDrawer({
                     </div>
                   </div>
 
-                  {/* Notes / Remarks */}
-                  <div>
-                    <div className="flex items-center justify-between mb-1.5">
-                      <label
-                        htmlFor="ledger-notes-input"
-                        className="text-xs font-medium text-slate-700"
+                  {/* Conditional Required Remarks when changing status inside Edit drawer */}
+                  <AnimatePresence initial={false}>
+                    {statusChanged && editingTask ? (
+                      <motion.div
+                        key="status-remark"
+                        initial={{ opacity: 0, height: 0 }}
+                        animate={{ opacity: 1, height: 'auto' }}
+                        exit={{ opacity: 0, height: 0 }}
+                        transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+                        className="overflow-hidden"
                       >
-                        Notes or Remarks
-                      </label>
-                      <span className="font-mono tabular-nums text-[11px] text-slate-400">
-                        {form.notes.length}/{SCHEMA_LIMITS.notesMax}
-                      </span>
-                    </div>
-                    <textarea
-                      id="ledger-notes-input"
-                      rows={4}
-                      maxLength={SCHEMA_LIMITS.notesMax}
-                      value={form.notes}
-                      onChange={(e) => updateField('notes', e.target.value)}
-                      placeholder="Optional context, follow-up details, or remarks..."
-                      className={`w-full px-3 py-2 text-sm bg-white border rounded-lg text-slate-900 placeholder:text-slate-400 resize-none focus:outline-none focus:ring-2 focus:ring-blue-700/15 focus:border-blue-700 transition-colors leading-relaxed ${
-                        errors.notes ? 'border-red-400' : 'border-slate-200'
-                      }`}
-                    />
-                    {errors.notes && (
-                      <p className="mt-1 text-xs text-red-600">{errors.notes}</p>
+                        <div className="pt-1">
+                          <div className="flex items-center justify-between mb-1.5">
+                            <label
+                              htmlFor="drawer-change-remark"
+                              className="text-xs font-medium text-slate-800"
+                            >
+                              Remarks on what changed <span className="text-blue-700">*</span>
+                            </label>
+                            <span className="font-mono tabular-nums text-[11px] text-slate-400">
+                              {changeRemark.length}/{SCHEMA_LIMITS.remarkMax}
+                            </span>
+                          </div>
+                          <textarea
+                            id="drawer-change-remark"
+                            rows={3}
+                            maxLength={SCHEMA_LIMITS.remarkMax}
+                            value={changeRemark}
+                            onChange={(e) => {
+                              setChangeRemark(e.target.value);
+                              if (errors.changeRemark) {
+                                setErrors((prev) => ({ ...prev, changeRemark: undefined }));
+                              }
+                            }}
+                            placeholder={`Required when moving from ${editingTask.status} to ${form.status}...`}
+                            className={`w-full px-3 py-2 text-sm bg-blue-50/30 border rounded-lg text-slate-900 placeholder:text-slate-400 resize-none focus:outline-none focus:ring-2 focus:ring-blue-700/15 focus:border-blue-700 transition-colors leading-relaxed ${
+                              errors.changeRemark ? 'border-red-400' : 'border-blue-200'
+                            }`}
+                          />
+                          {errors.changeRemark ? (
+                            <p className="mt-1 text-xs text-red-600">
+                              {errors.changeRemark}
+                            </p>
+                          ) : (
+                            <p className="mt-1 text-[11px] text-slate-500">
+                              Previous entry ({formatDisplayDate(editingTask.date)} · {editingTask.status}) will be saved in history and exports.
+                            </p>
+                          )}
+                        </div>
+                      </motion.div>
+                    ) : (
+                      /* Standard Notes / Remarks */
+                      <motion.div
+                        key="standard-notes"
+                        initial={{ opacity: 0 }}
+                        animate={{ opacity: 1 }}
+                        exit={{ opacity: 0 }}
+                      >
+                        <div className="flex items-center justify-between mb-1.5">
+                          <label
+                            htmlFor="ledger-notes-input"
+                            className="text-xs font-medium text-slate-700"
+                          >
+                            Notes or Remarks
+                          </label>
+                          <span className="font-mono tabular-nums text-[11px] text-slate-400">
+                            {form.notes.length}/{SCHEMA_LIMITS.notesMax}
+                          </span>
+                        </div>
+                        <textarea
+                          id="ledger-notes-input"
+                          rows={4}
+                          maxLength={SCHEMA_LIMITS.notesMax}
+                          value={form.notes}
+                          onChange={(e) => updateField('notes', e.target.value)}
+                          placeholder="Optional context, follow-up details, or remarks..."
+                          className={`w-full px-3 py-2 text-sm bg-white border rounded-lg text-slate-900 placeholder:text-slate-400 resize-none focus:outline-none focus:ring-2 focus:ring-blue-700/15 focus:border-blue-700 transition-colors leading-relaxed ${
+                            errors.notes ? 'border-red-400' : 'border-slate-200'
+                          }`}
+                        />
+                        {errors.notes && (
+                          <p className="mt-1 text-xs text-red-600">{errors.notes}</p>
+                        )}
+                      </motion.div>
                     )}
-                  </div>
+                  </AnimatePresence>
                 </motion.div>
               </AnimatePresence>
             </form>

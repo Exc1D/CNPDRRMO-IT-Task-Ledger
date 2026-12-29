@@ -2,7 +2,7 @@
   "entities": {
     "TaskLog": {
       "title": "TaskLog",
-      "description": "A single entry in the shared monthly task log book.",
+      "description": "A current task entry in the shared monthly task log book.",
       "type": "object",
       "properties": {
         "name": {
@@ -19,7 +19,7 @@
         },
         "date": {
           "type": "string",
-          "description": "Task date in ISO YYYY-MM-DD format.",
+          "description": "Current task date in ISO YYYY-MM-DD format.",
           "minLength": 10,
           "maxLength": 10,
           "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$"
@@ -38,9 +38,13 @@
         },
         "notes": {
           "type": "string",
-          "description": "Optional remarks or additional context.",
+          "description": "Current notes or latest status-change remark.",
           "minLength": 0,
           "maxLength": 1000
+        },
+        "historyCount": {
+          "type": "integer",
+          "description": "Count of archived previous snapshots stored in the history subcollection."
         },
         "createdAt": {
           "type": "string",
@@ -63,6 +67,85 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "TaskHistoryEntry": {
+      "title": "TaskHistoryEntry",
+      "description": "An immutable previous snapshot archived whenever a task's status is updated.",
+      "type": "object",
+      "properties": {
+        "taskLogId": {
+          "type": "string",
+          "description": "Parent TaskLog document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "description": "Person name at the time of snapshot.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "task": {
+          "type": "string",
+          "description": "Task description at the time of snapshot.",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "date": {
+          "type": "string",
+          "description": "Previous task date in ISO YYYY-MM-DD format.",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$"
+        },
+        "monthKey": {
+          "type": "string",
+          "description": "Derived YYYY-MM key matching the prefix of date.",
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^\\d{4}-(0[1-9]|1[0-2])$"
+        },
+        "status": {
+          "type": "string",
+          "description": "Previous workflow state of the task.",
+          "enum": ["Pending", "In Progress", "Done"]
+        },
+        "notes": {
+          "type": "string",
+          "description": "Previous notes or remarks before the status change.",
+          "minLength": 0,
+          "maxLength": 1000
+        },
+        "changeRemark": {
+          "type": "string",
+          "description": "Required remark explaining why the status moved from this snapshot.",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "entryKind": {
+          "type": "string",
+          "description": "Label identifying whether this snapshot was the initial entry or a prior update.",
+          "enum": ["Original", "Prior Update"]
+        },
+        "recordedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-assigned timestamp when this snapshot was archived."
+        }
+      },
+      "required": [
+        "taskLogId",
+        "name",
+        "task",
+        "date",
+        "monthKey",
+        "status",
+        "notes",
+        "changeRemark",
+        "entryKind",
+        "recordedAt"
+      ]
     }
   },
   "firestore": {
@@ -71,6 +154,12 @@
         "$ref": "#/entities/TaskLog"
       },
       "description": "Shared monthly task log book entries accessible without sign-in per user requirement, strictly schema-validated."
+    },
+    "/taskLogs/{logId}/history/{entryId}": {
+      "schema": {
+        "$ref": "#/entities/TaskHistoryEntry"
+      },
+      "description": "Immutable chronological audit trail of previous snapshots created whenever a task status changes."
     }
   }
 }

@@ -8,6 +8,9 @@ export const NEXT_STATUS: Record<TaskStatus, TaskStatus> = {
   Done: 'Pending',
 };
 
+export type HistoryEntryKind = 'Original' | 'Prior Update';
+export type ExportRecordLabel = 'Logged' | 'Original' | 'Prior Update' | 'Current';
+
 /**
  * Validation limits synchronized verbatim with firebase-blueprint.json & firestore.rules.
  */
@@ -17,9 +20,12 @@ export const SCHEMA_LIMITS = {
   taskMin: 1,
   taskMax: 300,
   notesMax: 1000,
+  remarkMin: 1,
+  remarkMax: 500,
   datePattern: /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/,
   monthKeyPattern: /^\d{4}-(0[1-9]|1[0-2])$/,
   queryLimit: 500,
+  historyQueryLimit: 200,
   minDate: '1900-01-01',
   maxDate: '2199-12-31',
 } as const;
@@ -32,8 +38,35 @@ export interface TaskLog {
   monthKey: string; // YYYY-MM
   status: TaskStatus;
   notes: string;
+  historyCount: number;
   createdAt: Date | null;
   updatedAt: Date | null;
+}
+
+export interface TaskHistoryEntry {
+  id: string;
+  taskLogId: string;
+  name: string;
+  task: string;
+  date: string; // YYYY-MM-DD (previous date before move)
+  monthKey: string; // YYYY-MM
+  status: TaskStatus; // previous status
+  notes: string; // previous notes/remarks
+  changeRemark: string; // required remark explaining what changed
+  entryKind: HistoryEntryKind;
+  recordedAt: Date | null;
+}
+
+export interface ExportTaskRow {
+  recordLabel: ExportRecordLabel;
+  date: string;
+  monthKey: string;
+  name: string;
+  task: string;
+  status: TaskStatus;
+  notes: string;
+  isCurrent: boolean;
+  sequenceTime: number;
 }
 
 export interface TaskLogInput {
@@ -50,6 +83,7 @@ export interface TaskValidationErrors {
   date?: string;
   status?: string;
   notes?: string;
+  changeRemark?: string;
 }
 
 export interface MonthSummary {
@@ -88,13 +122,6 @@ export function formatMonthLabel(monthKey: string): string {
   return d.toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
 }
 
-export function formatShortMonthLabel(monthKey: string): string {
-  if (!SCHEMA_LIMITS.monthKeyPattern.test(monthKey)) return monthKey;
-  const [yStr, mStr] = monthKey.split('-');
-  const d = new Date(Number(yStr), Number(mStr) - 1, 1);
-  return d.toLocaleDateString('en-US', { month: 'short', year: 'numeric' });
-}
-
 export function formatDisplayDate(dateISO: string): string {
   if (!SCHEMA_LIMITS.datePattern.test(dateISO)) return dateISO;
   const [yStr, mStr, dStr] = dateISO.split('-');
@@ -130,11 +157,35 @@ export function sanitizeTaskInput(input: TaskLogInput): TaskLogInput {
   };
 }
 
-export function validateTaskInput(input: TaskLogInput): TaskValidationErrors {
+export function validateDateField(date: string): string | undefined {
+  const clean = date.trim();
+  if (!SCHEMA_LIMITS.datePattern.test(clean)) {
+    return 'Choose a valid date (YYYY-MM-DD).';
+  }
+  if (clean < SCHEMA_LIMITS.minDate || clean > SCHEMA_LIMITS.maxDate) {
+    return 'Date must be between 1900 and 2199.';
+  }
+  return undefined;
+}
+
+export function validateRemarkField(remark: string): string | undefined {
+  const clean = remark.trim();
+  if (clean.length < SCHEMA_LIMITS.remarkMin) {
+    return 'Please add remarks explaining what changed.';
+  }
+  if (clean.length > SCHEMA_LIMITS.remarkMax) {
+    return `Remarks must be ${SCHEMA_LIMITS.remarkMax} characters or fewer.`;
+  }
+  return undefined;
+}
+
+export function validateTaskInput(
+  input: TaskLogInput,
+  options?: { requireRemark?: boolean; changeRemark?: string },
+): TaskValidationErrors {
   const errors: TaskValidationErrors = {};
   const name = input.name.trim();
   const task = input.task.trim();
-  const date = input.date.trim();
   const notes = input.notes.trim();
 
   if (name.length < SCHEMA_LIMITS.nameMin) {
@@ -149,11 +200,8 @@ export function validateTaskInput(input: TaskLogInput): TaskValidationErrors {
     errors.task = `Task must be ${SCHEMA_LIMITS.taskMax} characters or fewer.`;
   }
 
-  if (!SCHEMA_LIMITS.datePattern.test(date)) {
-    errors.date = 'Choose a valid date (YYYY-MM-DD).';
-  } else if (date < SCHEMA_LIMITS.minDate || date > SCHEMA_LIMITS.maxDate) {
-    errors.date = 'Date must be between 1900 and 2199.';
-  }
+  const dateErr = validateDateField(input.date);
+  if (dateErr) errors.date = dateErr;
 
   if (!TASK_STATUSES.includes(input.status)) {
     errors.status = 'Select a valid status.';
@@ -163,81 +211,10 @@ export function validateTaskInput(input: TaskLogInput): TaskValidationErrors {
     errors.notes = `Notes must be ${SCHEMA_LIMITS.notesMax} characters or fewer.`;
   }
 
+  if (options?.requireRemark) {
+    const remarkErr = validateRemarkField(options.changeRemark ?? '');
+    if (remarkErr) errors.changeRemark = remarkErr;
+  }
+
   return errors;
-}
-
-/**
- * Generates 8 realistic sample entries across the current and previous 2 months.
- * Triggered ONLY by explicit user click on "Load Sample Entries".
- */
-export function buildSampleEntries(): TaskLogInput[] {
-  const today = new Date();
-  const isoOffsetMonth = (monthsAgo: number, day: number): string => {
-    const dt = new Date(today.getFullYear(), today.getMonth() - monthsAgo, 1);
-    const maxDay = new Date(dt.getFullYear(), dt.getMonth() + 1, 0).getDate();
-    const clampedDay = Math.min(Math.max(1, day), maxDay);
-    const y = dt.getFullYear();
-    const m = String(dt.getMonth() + 1).padStart(2, '0');
-    const d = String(clampedDay).padStart(2, '0');
-    return `${y}-${m}-${d}`;
-  };
-
-  return [
-    {
-      name: 'Maya Santos',
-      task: 'Finalize year-end inventory count and reconcile stock variances',
-      date: isoOffsetMonth(0, Math.min(today.getDate(), 28)),
-      status: 'Done',
-      notes: 'Warehouse A and B matched ledger totals after two manual adjustments.',
-    },
-    {
-      name: 'Daniel Cruz',
-      task: 'Prepare monthly operations briefing deck for leadership review',
-      date: isoOffsetMonth(0, Math.max(1, today.getDate() - 2)),
-      status: 'In Progress',
-      notes: 'Charts exported; waiting on final shipping lead-time note from vendor.',
-    },
-    {
-      name: 'Clara Reyes',
-      task: 'Audit recurring software subscriptions and flag unused seats',
-      date: isoOffsetMonth(0, Math.max(1, today.getDate() - 5)),
-      status: 'Pending',
-      notes: 'Focus on annual renewals due next quarter.',
-    },
-    {
-      name: 'Marco Villanueva',
-      task: 'Verify fire safety signage and restock floor first-aid kits',
-      date: isoOffsetMonth(0, Math.max(1, today.getDate() - 8)),
-      status: 'Done',
-      notes: 'All three zones inspected and signed off.',
-    },
-    {
-      name: 'Maya Santos',
-      task: 'Send consolidated supplier invoices to accounting team',
-      date: isoOffsetMonth(1, 22),
-      status: 'Done',
-      notes: 'Uploaded to shared folder under Batch 11.',
-    },
-    {
-      name: 'Clara Reyes',
-      task: 'Update client onboarding checklist with revised SLA timelines',
-      date: isoOffsetMonth(1, 14),
-      status: 'Done',
-      notes: 'Reviewed with support leads; version 2.4 now active.',
-    },
-    {
-      name: 'Daniel Cruz',
-      task: 'Schedule preventive maintenance for office network rack and UPS',
-      date: isoOffsetMonth(1, 6),
-      status: 'In Progress',
-      notes: 'Technician confirmed tentative Saturday morning window.',
-    },
-    {
-      name: 'Marco Villanueva',
-      task: 'Archive closed support tickets and export quarterly summary CSV',
-      date: isoOffsetMonth(2, 19),
-      status: 'Done',
-      notes: '142 resolved tickets logged and backed up.',
-    },
-  ];
 }

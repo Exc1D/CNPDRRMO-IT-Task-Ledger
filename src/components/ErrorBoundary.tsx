@@ -21,7 +21,7 @@ export class ErrorBoundary extends React.Component<Props, State> {
   }
 
   public componentDidCatch(error: Error) {
-    console.error('TaskLedger caught error:', error);
+    console.error('IT Log Book caught error:', error);
   }
 
   private handleReload = () => {

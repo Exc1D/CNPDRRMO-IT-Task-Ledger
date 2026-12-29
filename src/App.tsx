@@ -9,7 +9,6 @@ import {
   ArrowDownUp,
   Plus,
   Search,
-  Sparkles,
   X,
 } from 'lucide-react';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -21,18 +20,19 @@ import {
   RollingNumber,
 } from './components/MotionPrimitives';
 import { MonthSidebar, type MonthArchiveItem } from './components/MonthSidebar';
+import { StatusUpdateModal } from './components/StatusUpdateModal';
 import { TaskDrawer } from './components/TaskDrawer';
 import { TaskRow } from './components/TaskRow';
 import { ToastStack, type ToastMessage } from './components/ToastStack';
 import { exportTasksToCSV, exportTasksToPDF } from './lib/exports';
 import { extractFriendlyFirestoreMessage, testConnection } from './lib/firebase';
 import {
+  buildExportRowsWithHistory,
   createTaskLog,
   deleteTaskLog,
-  seedSampleEntries,
   subscribeTaskLogs,
   updateTaskLog,
-  updateTaskStatus,
+  updateTaskStatusWithRemark,
 } from './lib/taskService';
 import {
   computeSummary,
@@ -56,11 +56,10 @@ function slugifyScope(value: string): string {
     .replace(/(^-|-$)/g, '');
 }
 
-function TaskLedgerApp() {
+function ITLogBookApp() {
   const [tasks, setTasks] = useState<TaskLog[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [seeding, setSeeding] = useState(false);
 
   const [selectedMonth, setSelectedMonth] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
@@ -70,7 +69,12 @@ function TaskLedgerApp() {
 
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [editingTask, setEditingTask] = useState<TaskLog | null>(null);
+  const [statusPromptTask, setStatusPromptTask] = useState<TaskLog | null>(null);
   const [recentlyAddedId, setRecentlyAddedId] = useState<string | null>(null);
+  const [celebrationSignal, setCelebrationSignal] = useState<{
+    id: string;
+    key: number;
+  }>({ id: '', key: 0 });
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [milestoneBurst, setMilestoneBurst] = useState(0);
 
@@ -83,7 +87,7 @@ function TaskLedgerApp() {
       setToasts((prev) => [...prev.slice(-3), { id, text, tone }]);
       window.setTimeout(() => {
         setToasts((prev) => prev.filter((t) => t.id !== id));
-      }, 3200);
+      }, 3400);
     },
     [],
   );
@@ -136,7 +140,7 @@ function TaskLedgerApp() {
       if (e.key === '/') {
         e.preventDefault();
         searchRef.current?.focus();
-      } else if (e.key.toLowerCase() === 'n' && !drawerOpen) {
+      } else if (e.key.toLowerCase() === 'n' && !drawerOpen && !statusPromptTask) {
         e.preventDefault();
         setEditingTask(null);
         setDrawerOpen(true);
@@ -144,7 +148,7 @@ function TaskLedgerApp() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [drawerOpen]);
+  }, [drawerOpen, statusPromptTask]);
 
   // Build monthly archive index from all entries
   const monthArchive = useMemo<MonthArchiveItem[]>(() => {
@@ -164,7 +168,7 @@ function TaskLedgerApp() {
       }));
   }, [tasks]);
 
-  // If the selected month becomes empty after deletions, gracefully fall back to All Months
+  // If the selected month becomes empty after deletions or date moves, fall back to All Months
   useEffect(() => {
     if (
       selectedMonth !== 'all' &&
@@ -201,8 +205,8 @@ function TaskLedgerApp() {
     return [...list].sort((a, b) => {
       const cmp = a.date.localeCompare(b.date);
       if (cmp !== 0) return sortOrder === 'newest' ? -cmp : cmp;
-      const aTime = a.createdAt?.getTime() ?? 0;
-      const bTime = b.createdAt?.getTime() ?? 0;
+      const aTime = a.updatedAt?.getTime() ?? a.createdAt?.getTime() ?? 0;
+      const bTime = b.updatedAt?.getTime() ?? b.createdAt?.getTime() ?? 0;
       return sortOrder === 'newest' ? bTime - aTime : aTime - bTime;
     });
   }, [tasks, selectedMonth, statusFilter, nameFilter, searchQuery, sortOrder]);
@@ -267,11 +271,24 @@ function TaskLedgerApp() {
     setDrawerOpen(true);
   };
 
-  const handleSaveTask = async (input: TaskLogInput, existingId: string | null) => {
+  const triggerRowCelebration = (taskId: string) => {
+    setCelebrationSignal({ id: taskId, key: Date.now() });
+  };
+
+  const handleSaveTask = async (
+    input: TaskLogInput,
+    existingTask: TaskLog | null,
+    changeRemark?: string,
+  ) => {
     try {
-      if (existingId) {
-        await updateTaskLog(existingId, input);
-        pushToast('Entry updated.');
+      if (existingTask) {
+        const result = await updateTaskLog(existingTask, input, changeRemark);
+        if (result.statusChanged) {
+          if (input.status === 'Done') triggerRowCelebration(existingTask.id);
+          pushToast('Status updated and previous entry archived.');
+        } else {
+          pushToast('Entry updated.');
+        }
       } else {
         const newId = await createTaskLog(input);
         setRecentlyAddedId(newId);
@@ -287,14 +304,26 @@ function TaskLedgerApp() {
     }
   };
 
-  const handleCycleStatus = async (id: string, nextStatus: TaskStatus) => {
+  const handleConfirmStatusUpdate = async (
+    task: TaskLog,
+    nextStatus: TaskStatus,
+    newDate: string,
+    remark: string,
+  ) => {
     try {
-      await updateTaskStatus(id, nextStatus);
+      await updateTaskStatusWithRemark(task, nextStatus, newDate, remark);
       if (nextStatus === 'Done') {
-        pushToast('Marked as Done.', 'success');
+        triggerRowCelebration(task.id);
+      } else {
+        setRecentlyAddedId(task.id);
+        window.setTimeout(() => {
+          setRecentlyAddedId((curr) => (curr === task.id ? null : curr));
+        }, 1400);
       }
+      pushToast(`Moved to ${nextStatus}; previous entry archived.`);
     } catch (err) {
       pushToast(extractFriendlyFirestoreMessage(err), 'error');
+      throw err;
     }
   };
 
@@ -307,19 +336,7 @@ function TaskLedgerApp() {
     }
   };
 
-  const handleLoadSamples = async () => {
-    setSeeding(true);
-    try {
-      const count = await seedSampleEntries();
-      pushToast(`Added ${count} sample entries across 3 months.`);
-    } catch (err) {
-      pushToast(extractFriendlyFirestoreMessage(err), 'error');
-    } finally {
-      setSeeding(false);
-    }
-  };
-
-  const buildExportMeta = () => {
+  const buildExportMeta = (historyRowsCount: number) => {
     const scopeSlug =
       selectedMonth === 'all' ? 'all-months' : slugifyScope(selectedMonth);
     const filterParts: string[] = [];
@@ -327,30 +344,60 @@ function TaskLedgerApp() {
     if (nameFilter !== 'All') filterParts.push(`Name: ${nameFilter}`);
     if (searchQuery.trim()) filterParts.push(`Search: "${searchQuery.trim()}"`);
     filterParts.push(`Order: ${sortOrder === 'newest' ? 'Newest first' : 'Oldest first'}`);
+    if (historyRowsCount > 0) {
+      filterParts.push(`Includes ${historyRowsCount} prior snapshot${historyRowsCount === 1 ? '' : 's'}`);
+    }
 
     const suffix = hasActiveFilters ? '-filtered' : '';
     return {
       scopeTitle: activeScopeTitle,
-      filenameBase: `taskledger-${scopeSlug}${suffix}`,
+      filenameBase: `it-log-book-${scopeSlug}${suffix}`,
       filterSummary: filterParts.join('  ·  '),
+      historyRowsCount,
     };
   };
 
   const handleExportCSV = async () => {
     if (filteredTasks.length === 0) return;
-    exportTasksToCSV(filteredTasks, buildExportMeta());
-    pushToast(`Exported ${filteredTasks.length} rows to CSV.`);
+    try {
+      const { rows, historyRowsCount } = await buildExportRowsWithHistory(
+        filteredTasks,
+        sortOrder,
+      );
+      exportTasksToCSV(rows, buildExportMeta(historyRowsCount));
+      pushToast(
+        historyRowsCount > 0
+          ? `Exported ${rows.length} rows (${historyRowsCount} prior) to CSV.`
+          : `Exported ${rows.length} rows to CSV.`,
+      );
+    } catch (err) {
+      pushToast(extractFriendlyFirestoreMessage(err), 'error');
+      throw err;
+    }
   };
 
   const handleExportPDF = async () => {
     if (filteredTasks.length === 0) return;
-    exportTasksToPDF(filteredTasks, summary, buildExportMeta());
-    pushToast(`Downloaded ${activeScopeTitle} PDF report.`);
+    try {
+      const { rows, historyRowsCount } = await buildExportRowsWithHistory(
+        filteredTasks,
+        sortOrder,
+      );
+      await exportTasksToPDF(rows, summary, buildExportMeta(historyRowsCount));
+      pushToast(
+        historyRowsCount > 0
+          ? `Downloaded PDF (${rows.length} rows incl. history).`
+          : `Downloaded ${activeScopeTitle} PDF report.`,
+      );
+    } catch (err) {
+      pushToast(extractFriendlyFirestoreMessage(err), 'error');
+      throw err;
+    }
   };
 
   return (
     <div className="min-h-screen stationery-canvas flex flex-col">
-      {/* Crisp Top Bar (compact sticky height, single primary CTA) */}
+      {/* Crisp Top Bar */}
       <header className="sticky top-0 z-30 bg-white/90 backdrop-blur-md border-b border-slate-200">
         <div className="max-w-[1360px] mx-auto px-4 sm:px-6 h-15 flex items-center justify-between gap-6">
           {/* Zone 1: Single-line brand mark */}
@@ -362,31 +409,16 @@ function TaskLedgerApp() {
             }}
             className="group inline-flex items-center gap-2.5 whitespace-nowrap shrink-0 cursor-pointer"
           >
-            <motion.span
-              whileHover={{ rotate: -6, scale: 1.06 }}
+            <motion.img
+              src="/assets/aistudio/CNPDRRMO_Logo_4fb8479c.png"
+              alt="Camarines Norte PDRRMO Logo"
+              whileHover={{ rotate: -4, scale: 1.06 }}
               whileTap={{ scale: 0.94 }}
               transition={{ type: 'spring', stiffness: 460, damping: 20 }}
-              className="flex h-7 w-7 items-center justify-center rounded-lg bg-slate-900 text-white"
-              aria-hidden="true"
-            >
-              <svg viewBox="0 0 20 20" className="h-4 w-4" fill="none">
-                <path
-                  d="M4.5 5.5H12.5M4.5 10H10M4.5 14.5H8.5"
-                  stroke="#94a3b8"
-                  strokeWidth="1.8"
-                  strokeLinecap="round"
-                />
-                <path
-                  d="M11.5 12.8L13.5 14.8L17 10.5"
-                  stroke="#ffffff"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              </svg>
-            </motion.span>
+              className="h-9 w-auto object-contain shrink-0 select-none"
+            />
             <span className="font-display text-[17px] font-bold tracking-tight text-slate-900 whitespace-nowrap">
-              TaskLedger
+              IT Log Book
             </span>
           </button>
 
@@ -589,7 +621,7 @@ function TaskLedgerApp() {
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search name, task, or notes…"
+                  placeholder="Search name, task, or remarks…"
                   aria-label="Search tasks"
                   className="w-full pl-8.5 pr-8 py-1.5 text-xs bg-white border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-700/15 focus:border-blue-700 transition-colors"
                 />
@@ -747,7 +779,7 @@ function TaskLedgerApp() {
                 ))}
               </div>
             ) : filteredTasks.length === 0 ? (
-              /* Empty State: Zero records vs zero filter matches */
+              /* Empty State: Clean zero-records state (no sample loader) */
               <div className="py-16 px-6 text-center">
                 <EmptyNotebookArt />
                 <h2 className="mt-4 font-display text-base font-semibold text-slate-900">
@@ -757,35 +789,22 @@ function TaskLedgerApp() {
                 </h2>
                 <p className="mt-1.5 text-sm text-slate-500 max-w-sm mx-auto leading-relaxed">
                   {tasks.length === 0
-                    ? 'Log a task with Name, Task, and Date—entries sort automatically by month and export cleanly to CSV or PDF.'
+                    ? 'Log a task with Name, Task, and Date—status updates keep a full remarks trail across both CSV and PDF reports.'
                     : 'Try broadening your search, switching months, or resetting your active filters.'}
                 </p>
 
                 <div className="mt-6 flex items-center justify-center gap-2.5 flex-wrap">
                   {tasks.length === 0 ? (
-                    <>
-                      <motion.button
-                        type="button"
-                        onClick={handleOpenNew}
-                        whileHover={{ y: -1 }}
-                        whileTap={{ scale: 0.96 }}
-                        className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors cursor-pointer"
-                      >
-                        <Plus className="h-3.5 w-3.5" />
-                        Log First Task
-                      </motion.button>
-                      <motion.button
-                        type="button"
-                        disabled={seeding}
-                        onClick={() => void handleLoadSamples()}
-                        whileHover={{ y: -1 }}
-                        whileTap={{ scale: 0.96 }}
-                        className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors cursor-pointer disabled:opacity-60"
-                      >
-                        <Sparkles className="h-3.5 w-3.5 text-slate-400" />
-                        {seeding ? 'Loading…' : 'Load Sample Entries'}
-                      </motion.button>
-                    </>
+                    <motion.button
+                      type="button"
+                      onClick={handleOpenNew}
+                      whileHover={{ y: -1 }}
+                      whileTap={{ scale: 0.96 }}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors cursor-pointer"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      Log First Task
+                    </motion.button>
                   ) : (
                     <button
                       type="button"
@@ -833,7 +852,10 @@ function TaskLedgerApp() {
                             key={item.id}
                             item={item}
                             isRecentlyAdded={item.id === recentlyAddedId}
-                            onCycleStatus={(id, next) => void handleCycleStatus(id, next)}
+                            celebrateKey={
+                              celebrationSignal.id === item.id ? celebrationSignal.key : 0
+                            }
+                            onRequestStatusChange={(task) => setStatusPromptTask(task)}
                             onEdit={handleOpenEdit}
                             onDelete={(id) => void handleDeleteTask(id)}
                           />
@@ -848,7 +870,7 @@ function TaskLedgerApp() {
 
           {/* Quiet footer */}
           <footer className="pt-1 pb-6 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px] text-slate-400">
-            <span>TaskLedger · Shared cloud log book (no sign-in required)</span>
+            <span>IT Log Book · Shared cloud log book (no sign-in required)</span>
             <span>Avoid storing sensitive personal or financial details</span>
           </footer>
         </main>
@@ -863,6 +885,13 @@ function TaskLedgerApp() {
         onSave={handleSaveTask}
       />
 
+      {/* Required Status Update Remarks & Date Prompt */}
+      <StatusUpdateModal
+        task={statusPromptTask}
+        onClose={() => setStatusPromptTask(null)}
+        onConfirm={handleConfirmStatusUpdate}
+      />
+
       {/* Quiet bottom-right Toast stack */}
       <ToastStack toasts={toasts} onDismiss={dismissToast} />
     </div>
@@ -873,7 +902,7 @@ export default function App() {
   return (
     <MotionConfig reducedMotion="user">
       <ErrorBoundary>
-        <TaskLedgerApp />
+        <ITLogBookApp />
       </ErrorBoundary>
     </MotionConfig>
   );

@@ -3,14 +3,18 @@ import autoTable from 'jspdf-autotable';
 import {
   formatDisplayDate,
   formatMonthLabel,
+  type ExportTaskRow,
   type MonthSummary,
-  type TaskLog,
 } from '../types/task';
+
+const LOGO_URL = '/assets/aistudio/CNPDRRMO_Logo_4fb8479c.png';
+const LOGO_ASPECT_RATIO = 1394 / 1145; // Natural dimensions of attached CNPDRRMO logo
 
 export interface ExportMeta {
   scopeTitle: string; // e.g., "December 2026" or "All Months"
-  filenameBase: string; // e.g., "taskledger-2026-12"
+  filenameBase: string; // e.g., "it-log-book-2026-12"
   filterSummary: string; // e.g., "Status: All · Search: none"
+  historyRowsCount: number;
 }
 
 function escapeCSVField(value: string): string {
@@ -21,11 +25,29 @@ function escapeCSVField(value: string): string {
   return normalized;
 }
 
-export function exportTasksToCSV(tasks: TaskLog[], meta: ExportMeta): void {
-  const headers = ['Date', 'Month', 'Name', 'Task', 'Status', 'Notes'];
-  const rows = tasks.map((item) => [
+async function loadLogoDataUrl(): Promise<string | null> {
+  try {
+    const response = await fetch(LOGO_URL);
+    if (!response.ok) return null;
+    const blob = await response.blob();
+    return await new Promise<string | null>((resolve) => {
+      const reader = new FileReader();
+      reader.onloadend = () =>
+        resolve(typeof reader.result === 'string' ? reader.result : null);
+      reader.onerror = () => resolve(null);
+      reader.readAsDataURL(blob);
+    });
+  } catch {
+    return null;
+  }
+}
+
+export function exportTasksToCSV(rows: ExportTaskRow[], meta: ExportMeta): void {
+  const headers = ['Date', 'Month', 'Record', 'Name', 'Task', 'Status', 'Remarks / Notes'];
+  const csvRows = rows.map((item) => [
     escapeCSVField(item.date),
     escapeCSVField(formatMonthLabel(item.monthKey)),
+    escapeCSVField(item.recordLabel),
     escapeCSVField(item.name),
     escapeCSVField(item.task),
     escapeCSVField(item.status),
@@ -33,8 +55,16 @@ export function exportTasksToCSV(tasks: TaskLog[], meta: ExportMeta): void {
   ]);
 
   // UTF-8 BOM guarantees Excel opens accented characters properly
+  const titleLine = escapeCSVField(`IT Log Book — ${meta.scopeTitle} Report`);
   const csvContent =
-    '\uFEFF' + [headers.join(','), ...rows.map((r) => r.join(','))].join('\r\n');
+    '\uFEFF' +
+    [
+      titleLine,
+      escapeCSVField(meta.filterSummary),
+      '',
+      headers.join(','),
+      ...csvRows.map((r) => r.join(',')),
+    ].join('\r\n');
 
   const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);
@@ -47,11 +77,13 @@ export function exportTasksToCSV(tasks: TaskLog[], meta: ExportMeta): void {
   URL.revokeObjectURL(url);
 }
 
-export function exportTasksToPDF(
-  tasks: TaskLog[],
+export async function exportTasksToPDF(
+  rows: ExportTaskRow[],
   summary: MonthSummary,
   meta: ExportMeta,
-): void {
+): Promise<void> {
+  const logoDataUrl = await loadLogoDataUrl();
+
   const doc = new jsPDF({
     orientation: 'portrait',
     unit: 'pt',
@@ -59,28 +91,54 @@ export function exportTasksToPDF(
   });
 
   const pageWidth = doc.internal.pageSize.getWidth();
-  const marginX = 40;
+  const marginX = 36;
   const contentWidth = pageWidth - marginX * 2;
 
   // Branded crisp slate header bar
   doc.setFillColor(15, 23, 42); // slate-900
-  doc.rect(0, 0, pageWidth, 88, 'F');
+  doc.rect(0, 0, pageWidth, 92, 'F');
 
   // Subtle blue accent rule at bottom of header bar
   doc.setFillColor(29, 78, 216); // blue-700
-  doc.rect(0, 88, pageWidth, 3, 'F');
+  doc.rect(0, 92, pageWidth, 3, 'F');
+
+  // Optional embedded CNPDRRMO logo on crisp white rounded plate
+  let titleOffsetX = marginX;
+  if (logoDataUrl) {
+    const plateH = 60;
+    const plateW = Math.round(plateH * LOGO_ASPECT_RATIO) + 10;
+    const plateX = marginX;
+    const plateY = 16;
+
+    doc.setFillColor(255, 255, 255);
+    doc.roundedRect(plateX, plateY, plateW, plateH, 6, 6, 'F');
+
+    const imgH = 52;
+    const imgW = imgH * LOGO_ASPECT_RATIO;
+    const imgX = plateX + (plateW - imgW) / 2;
+    const imgY = plateY + (plateH - imgH) / 2;
+    doc.addImage(logoDataUrl, 'PNG', imgX, imgY, imgW, imgH);
+
+    titleOffsetX = plateX + plateW + 14;
+  }
 
   // Brand mark
   doc.setTextColor(148, 163, 184); // slate-400
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(9);
-  doc.text('TASKLEDGER', marginX, 31);
+  doc.text('IT LOG BOOK', titleOffsetX, 35);
 
   // Report title
   doc.setTextColor(255, 255, 255);
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(20);
-  doc.text(`${meta.scopeTitle} Task Report`, marginX, 57);
+  doc.setFontSize(18.5);
+  doc.text(`${meta.scopeTitle} Report`, titleOffsetX, 58);
+
+  // Subtle subtitle under title
+  doc.setTextColor(148, 163, 184);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.5);
+  doc.text('Camarines Norte PDRRMO', titleOffsetX, 72);
 
   // Subtitle metadata on header right
   const generatedAt = new Date().toLocaleString('en-US', {
@@ -93,25 +151,27 @@ export function exportTasksToPDF(
   doc.setTextColor(203, 213, 225); // slate-300
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8.5);
-  doc.text(`Generated ${generatedAt}`, pageWidth - marginX, 31, { align: 'right' });
-  doc.text(`${summary.total} ${summary.total === 1 ? 'entry' : 'entries'}`, pageWidth - marginX, 46, {
-    align: 'right',
-  });
+  doc.text(`Generated ${generatedAt}`, pageWidth - marginX, 35, { align: 'right' });
+  const rowCountLabel =
+    meta.historyRowsCount > 0
+      ? `${summary.total} ${summary.total === 1 ? 'task' : 'tasks'} (${rows.length} rows incl. history)`
+      : `${summary.total} ${summary.total === 1 ? 'entry' : 'entries'}`;
+  doc.text(rowCountLabel, pageWidth - marginX, 50, { align: 'right' });
 
   // Applied filter scope line
   doc.setTextColor(71, 85, 105); // slate-600
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8.5);
-  doc.text(meta.filterSummary, marginX, 114);
+  doc.text(meta.filterSummary, marginX, 117);
 
-  // 4-column Summary KPI strip
-  const kpiTop = 128;
+  // 4-column Summary KPI strip (reflects current task statuses)
+  const kpiTop = 130;
   const kpiHeight = 56;
   const gap = 10;
   const cardWidth = (contentWidth - gap * 3) / 4;
 
   const kpis = [
-    { label: 'TOTAL TASKS', value: String(summary.total), color: [15, 23, 42] as [number, number, number] },
+    { label: 'ACTIVE TASKS', value: String(summary.total), color: [15, 23, 42] as [number, number, number] },
     { label: 'DONE', value: String(summary.done), color: [21, 128, 61] as [number, number, number] },
     { label: 'IN PROGRESS', value: String(summary.inProgress), color: [180, 83, 9] as [number, number, number] },
     { label: 'PENDING', value: String(summary.pending), color: [71, 85, 105] as [number, number, number] },
@@ -147,7 +207,11 @@ export function exportTasksToPDF(
   doc.setFillColor(226, 232, 240);
   doc.roundedRect(marginX, barTop + 6, contentWidth, 5, 2.5, 2.5, 'F');
   if (summary.completionRate > 0) {
-    doc.setFillColor(summary.completionRate === 100 ? 21 : 29, summary.completionRate === 100 ? 128 : 78, summary.completionRate === 100 ? 61 : 216);
+    doc.setFillColor(
+      summary.completionRate === 100 ? 21 : 29,
+      summary.completionRate === 100 ? 128 : 78,
+      summary.completionRate === 100 ? 61 : 216,
+    );
     doc.roundedRect(
       marginX,
       barTop + 6,
@@ -159,9 +223,10 @@ export function exportTasksToPDF(
     );
   }
 
-  // Task entries table
-  const tableBody = tasks.map((item) => [
+  // Chronological entries + history table
+  const tableBody = rows.map((item) => [
     formatDisplayDate(item.date),
+    item.recordLabel,
     item.name,
     item.task,
     item.status,
@@ -171,16 +236,16 @@ export function exportTasksToPDF(
   autoTable(doc, {
     startY: barTop + 26,
     margin: { left: marginX, right: marginX, bottom: 48 },
-    head: [['Date', 'Name', 'Task', 'Status', 'Notes']],
+    head: [['Date', 'Record', 'Name', 'Task', 'Status', 'Remarks / Notes']],
     body: tableBody,
     theme: 'grid',
     styles: {
       font: 'helvetica',
-      fontSize: 8.5,
+      fontSize: 8,
       textColor: [15, 23, 42],
       lineColor: [226, 232, 240],
       lineWidth: 0.5,
-      cellPadding: { top: 7, right: 8, bottom: 7, left: 8 },
+      cellPadding: { top: 6.5, right: 6.5, bottom: 6.5, left: 6.5 },
       valign: 'top',
       overflow: 'linebreak',
     },
@@ -188,7 +253,7 @@ export function exportTasksToPDF(
       fillColor: [241, 245, 249], // slate-100
       textColor: [51, 65, 85], // slate-700
       fontStyle: 'bold',
-      fontSize: 8,
+      fontSize: 7.5,
       halign: 'left',
       lineColor: [203, 213, 225],
       lineWidth: 0.75,
@@ -197,16 +262,39 @@ export function exportTasksToPDF(
       fillColor: [252, 253, 254],
     },
     columnStyles: {
-      0: { cellWidth: 68 },
-      1: { cellWidth: 88, fontStyle: 'bold' },
-      2: { cellWidth: 162 },
-      3: { cellWidth: 66, fontStyle: 'bold' },
-      4: { cellWidth: contentWidth - (68 + 88 + 162 + 66), textColor: [71, 85, 105] },
+      0: { cellWidth: 62 },
+      1: { cellWidth: 58, fontStyle: 'bold' },
+      2: { cellWidth: 74, fontStyle: 'bold' },
+      3: { cellWidth: 148 },
+      4: { cellWidth: 56, fontStyle: 'bold' },
+      5: { cellWidth: contentWidth - (62 + 58 + 74 + 148 + 56), textColor: [71, 85, 105] },
     },
     didParseCell(hookData) {
-      if (hookData.section === 'body' && hookData.column.index === 3) {
+      if (hookData.section !== 'body') return;
+      const rowData = rows[hookData.row.index];
+      const isHistorical = rowData && !rowData.isCurrent;
+
+      // Subdued tint for archived previous snapshot rows
+      if (isHistorical) {
+        hookData.cell.styles.fillColor = [248, 250, 252];
+        hookData.cell.styles.textColor = [100, 116, 139];
+      }
+
+      if (hookData.column.index === 1) {
+        if (rowData?.recordLabel === 'Current') {
+          hookData.cell.styles.textColor = [29, 78, 216];
+        } else if (isHistorical) {
+          hookData.cell.styles.textColor = [100, 116, 139];
+        } else {
+          hookData.cell.styles.textColor = [51, 65, 85];
+        }
+      }
+
+      if (hookData.column.index === 4) {
         const val = String(hookData.cell.raw ?? '');
-        if (val === 'Done') {
+        if (isHistorical) {
+          hookData.cell.styles.textColor = [100, 116, 139];
+        } else if (val === 'Done') {
           hookData.cell.styles.textColor = [21, 128, 61];
         } else if (val === 'In Progress') {
           hookData.cell.styles.textColor = [180, 83, 9];
@@ -224,7 +312,7 @@ export function exportTasksToPDF(
       doc.setTextColor(148, 163, 184);
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(8);
-      doc.text(`TaskLedger · ${meta.scopeTitle}`, marginX, pageHeight - 20);
+      doc.text(`IT Log Book · ${meta.scopeTitle}`, marginX, pageHeight - 20);
     },
   });
 

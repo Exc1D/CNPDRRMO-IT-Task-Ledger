@@ -40,6 +40,16 @@ service cloud.firestore {
         && value in ['Pending', 'In Progress', 'Done'];
     }
 
+    function isValidHistoryKind(value) {
+      return value is string
+        && value in ['Original', 'Prior Update'];
+    }
+
+    function isValidHistoryCount(data) {
+      return !('historyCount' in data)
+        || (data.historyCount is int && data.historyCount >= 0 && data.historyCount <= 1000);
+    }
+
     function isValidTaskLog(data) {
       return data.keys().hasAll([
           'name',
@@ -58,6 +68,7 @@ service cloud.firestore {
           'monthKey',
           'status',
           'notes',
+          'historyCount',
           'createdAt',
           'updatedAt'
         ])
@@ -73,14 +84,60 @@ service cloud.firestore {
         && isValidStatus(data.status)
         && data.notes is string
         && data.notes.size() <= 1000
+        && isValidHistoryCount(data)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
+    }
+
+    function isValidHistoryEntry(data, logId) {
+      return data.keys().hasAll([
+          'taskLogId',
+          'name',
+          'task',
+          'date',
+          'monthKey',
+          'status',
+          'notes',
+          'changeRemark',
+          'entryKind',
+          'recordedAt'
+        ])
+        && data.keys().hasOnly([
+          'taskLogId',
+          'name',
+          'task',
+          'date',
+          'monthKey',
+          'status',
+          'notes',
+          'changeRemark',
+          'entryKind',
+          'recordedAt'
+        ])
+        && data.taskLogId is string
+        && data.taskLogId == logId
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 80
+        && data.task is string
+        && data.task.size() >= 1
+        && data.task.size() <= 300
+        && isValidDateString(data.date)
+        && isValidMonthKey(data.monthKey)
+        && data.date[0:7] == data.monthKey
+        && isValidStatus(data.status)
+        && data.notes is string
+        && data.notes.size() <= 1000
+        && data.changeRemark is string
+        && data.changeRemark.size() >= 1
+        && data.changeRemark.size() <= 500
+        && isValidHistoryKind(data.entryKind)
+        && data.recordedAt is timestamp;
     }
 
     // Shared TaskLedger collection (zero sign-in required per explicit user preference).
     // Strictly enforces schema shape, size caps, date/month coherence, status enum,
     // immutable createdAt, bounded list queries, and server-side timestamps.
-    // No PII fields are stored in this collection.
     match /taskLogs/{logId} {
       allow get: if isValidId(logId);
 
@@ -91,6 +148,7 @@ service cloud.firestore {
 
       allow create: if isValidId(logId)
         && isValidTaskLog(incoming())
+        && incoming().historyCount == 0
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
 
@@ -99,22 +157,80 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          // Action: Quick status cycle
-          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          // Action: Quick status update with date nudge & history snapshot increment
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status',
+              'date',
+              'monthKey',
+              'notes',
+              'historyCount',
+              'updatedAt'
+            ])
+            && (
+              (('historyCount' in existing()) && incoming().historyCount == existing().historyCount + 1)
+              ||
+              (!('historyCount' in existing()) && incoming().historyCount == 1)
+            )
+          )
           ||
-          // Action: Edit entry details
-          incoming().diff(existing()).affectedKeys().hasOnly([
-            'name',
-            'task',
-            'date',
-            'monthKey',
-            'status',
-            'notes',
-            'updatedAt'
-          ])
+          // Action: Edit entry details without changing status
+          (
+            incoming().status == existing().status
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'name',
+              'task',
+              'date',
+              'monthKey',
+              'notes',
+              'updatedAt'
+            ])
+          )
+          ||
+          // Action: Edit entry details including a status change (archives history snapshot)
+          (
+            incoming().status != existing().status
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'name',
+              'task',
+              'date',
+              'monthKey',
+              'status',
+              'notes',
+              'historyCount',
+              'updatedAt'
+            ])
+            && (
+              (('historyCount' in existing()) && incoming().historyCount == existing().historyCount + 1)
+              ||
+              (!('historyCount' in existing()) && incoming().historyCount == 1)
+            )
+          )
         );
 
       allow delete: if isValidId(logId);
+
+      // Immutable status-change audit history snapshots
+      match /history/{entryId} {
+        allow get: if isValidId(logId)
+          && isValidId(entryId)
+          && exists(/databases/$(database)/documents/taskLogs/$(logId));
+
+        allow list: if isValidId(logId)
+          && request.query.limit != null
+          && request.query.limit <= 200
+          && existing().taskLogId == logId;
+
+        allow create: if isValidId(logId)
+          && isValidId(entryId)
+          && isValidHistoryEntry(incoming(), logId)
+          && incoming().recordedAt == request.time
+          && existsAfter(/databases/$(database)/documents/taskLogs/$(logId));
+
+        allow update: if false;
+
+        allow delete: if isValidId(logId) && isValidId(entryId);
+      }
     }
   }
 }

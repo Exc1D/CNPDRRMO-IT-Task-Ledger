@@ -1,24 +1,27 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
-import { ChevronDown, Pencil, Trash2 } from 'lucide-react';
+import { ChevronDown, History, Loader2, Pencil, Trash2 } from 'lucide-react';
+import { fetchTaskHistory } from '../lib/taskService';
 import {
   formatDisplayDate,
   NEXT_STATUS,
+  type TaskHistoryEntry,
   type TaskLog,
-  type TaskStatus,
 } from '../types/task';
 import { InkBurst, StatusCheckIcon } from './MotionPrimitives';
 
 export function TaskRow({
   item,
   isRecentlyAdded,
-  onCycleStatus,
+  celebrateKey,
+  onRequestStatusChange,
   onEdit,
   onDelete,
 }: {
   item: TaskLog;
   isRecentlyAdded: boolean;
-  onCycleStatus: (id: string, nextStatus: TaskStatus) => void;
+  celebrateKey: number;
+  onRequestStatusChange: (task: TaskLog) => void;
   onEdit: (task: TaskLog) => void;
   onDelete: (id: string) => void;
 }) {
@@ -27,24 +30,63 @@ export function TaskRow({
   const [burstKey, setBurstKey] = useState(0);
   const [flashDone, setFlashDone] = useState(false);
 
+  const [historyEntries, setHistoryEntries] = useState<TaskHistoryEntry[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState<string | null>(null);
+  const [loadedHistoryCount, setLoadedHistoryCount] = useState<number>(-1);
+
   const isDone = item.status === 'Done';
   const hasNotes = item.notes.trim().length > 0;
+  const hasHistory = item.historyCount > 0;
+  const isExpandable = hasNotes || hasHistory;
+
+  // Trigger joyful celebration burst when parent signals completion
+  useEffect(() => {
+    if (celebrateKey > 0) {
+      setBurstKey(celebrateKey);
+      setFlashDone(true);
+      const timer = window.setTimeout(() => setFlashDone(false), 720);
+      return () => window.clearTimeout(timer);
+    }
+  }, [celebrateKey]);
+
+  // Lazily fetch immutable history trail only when row is expanded (or refreshed after new update)
+  useEffect(() => {
+    if (!expanded || !hasHistory) return;
+    if (loadedHistoryCount === item.historyCount) return;
+
+    let active = true;
+    setHistoryLoading(true);
+    setHistoryError(null);
+
+    void fetchTaskHistory(item.id)
+      .then((entries) => {
+        if (!active) return;
+        setHistoryEntries(entries);
+        setLoadedHistoryCount(item.historyCount);
+      })
+      .catch(() => {
+        if (!active) return;
+        setHistoryError('Could not load update history right now.');
+      })
+      .finally(() => {
+        if (active) setHistoryLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [expanded, hasHistory, item.id, item.historyCount, loadedHistoryCount]);
 
   const handleStatusClick = (e: React.MouseEvent) => {
     e.stopPropagation();
-    const next = NEXT_STATUS[item.status];
-    if (next === 'Done') {
-      setBurstKey((k) => k + 1);
-      setFlashDone(true);
-      window.setTimeout(() => setFlashDone(false), 680);
-    }
-    onCycleStatus(item.id, next);
+    onRequestStatusChange(item);
   };
 
-  const statusTextClass =
-    item.status === 'Done'
+  const statusTextClass = (status: string) =>
+    status === 'Done'
       ? 'text-emerald-700'
-      : item.status === 'In Progress'
+      : status === 'In Progress'
         ? 'text-amber-700'
         : 'text-slate-600';
 
@@ -66,7 +108,7 @@ export function TaskRow({
         {(flashDone || isRecentlyAdded) && (
           <motion.div
             aria-hidden="true"
-            initial={{ opacity: 0.7 }}
+            initial={{ opacity: 0.72 }}
             animate={{ opacity: 0 }}
             exit={{ opacity: 0 }}
             transition={{ duration: 0.85, ease: 'easeOut' }}
@@ -79,20 +121,20 @@ export function TaskRow({
 
       {/* Main compact row */}
       <div
-        onClick={() => hasNotes && setExpanded((prev) => !prev)}
+        onClick={() => isExpandable && setExpanded((prev) => !prev)}
         className={`relative grid grid-cols-1 md:grid-cols-[118px_140px_minmax(0,1fr)_132px_96px] gap-2 md:gap-4 items-start md:items-center px-4 py-3 hover:bg-slate-50/80 transition-colors ${
-          hasNotes ? 'cursor-pointer' : 'cursor-default'
+          isExpandable ? 'cursor-pointer' : 'cursor-default'
         }`}
       >
         {/* Date */}
         <div className="font-mono tabular-nums text-xs text-slate-500 whitespace-nowrap flex items-center justify-between md:block">
           <span>{formatDisplayDate(item.date)}</span>
-          {/* Mobile quick status */}
+          {/* Mobile quick status prompt trigger */}
           <button
             type="button"
             onClick={handleStatusClick}
-            className={`md:hidden relative inline-flex items-center gap-1.5 text-xs font-medium cursor-pointer ${statusTextClass}`}
-            aria-label={`Change status from ${item.status}`}
+            className={`md:hidden relative inline-flex items-center gap-1.5 text-xs font-medium cursor-pointer ${statusTextClass(item.status)}`}
+            aria-label={`Update status from ${item.status}`}
           >
             <span className="relative">
               <StatusCheckIcon status={item.status} />
@@ -107,7 +149,7 @@ export function TaskRow({
           {item.name}
         </div>
 
-        {/* Task + quiet inline notes preview */}
+        {/* Task + quiet inline notes & history summary */}
         <div className="min-w-0">
           <div className="flex items-start gap-1.5">
             <span className="relative inline-block min-w-0 text-sm text-slate-900 leading-snug">
@@ -127,7 +169,7 @@ export function TaskRow({
                 className="pointer-events-none absolute left-0 right-0 top-[52%] h-[1.25px] bg-slate-400 origin-left"
               />
             </span>
-            {hasNotes && (
+            {isExpandable && (
               <motion.span
                 animate={{ rotate: expanded ? 180 : 0 }}
                 transition={{ duration: 0.18 }}
@@ -138,10 +180,22 @@ export function TaskRow({
               </motion.span>
             )}
           </div>
-          {hasNotes && !expanded && (
-            <p className="text-xs text-slate-500 truncate mt-0.5">
-              {item.notes}
-            </p>
+
+          {!expanded && (hasNotes || hasHistory) && (
+            <div className="mt-0.5 flex items-center gap-1.5 text-xs text-slate-500 min-w-0">
+              {hasNotes && <span className="truncate">{item.notes}</span>}
+              {hasNotes && hasHistory && (
+                <span aria-hidden="true" className="text-slate-300 shrink-0">
+                  ·
+                </span>
+              )}
+              {hasHistory && (
+                <span className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-700/90 whitespace-nowrap shrink-0">
+                  <History className="h-3 w-3" />
+                  {item.historyCount} previous
+                </span>
+              )}
+            </div>
           )}
         </div>
 
@@ -152,8 +206,8 @@ export function TaskRow({
             onClick={handleStatusClick}
             whileHover={{ x: 1 }}
             whileTap={{ scale: 0.94 }}
-            title={`Click to mark as ${NEXT_STATUS[item.status]}`}
-            className={`relative inline-flex items-center gap-2 text-xs font-medium py-1 px-1.5 -ml-1.5 rounded-md hover:bg-slate-100 transition-colors cursor-pointer whitespace-nowrap ${statusTextClass}`}
+            title={`Update status (next: ${NEXT_STATUS[item.status]})`}
+            className={`relative inline-flex items-center gap-2 text-xs font-medium py-1 px-1.5 -ml-1.5 rounded-md hover:bg-slate-100 transition-colors cursor-pointer whitespace-nowrap ${statusTextClass(item.status)}`}
           >
             <span className="relative flex items-center">
               <StatusCheckIcon status={item.status} />
@@ -223,22 +277,77 @@ export function TaskRow({
         </div>
       </div>
 
-      {/* Expandable Notes / Remarks accordion slip */}
+      {/* Expandable Remarks & Immutable History Trail */}
       <AnimatePresence initial={false}>
-        {expanded && hasNotes && (
+        {expanded && isExpandable && (
           <motion.div
-            key="notes"
+            key="details"
             initial={{ height: 0, opacity: 0 }}
             animate={{ height: 'auto', opacity: 1 }}
             exit={{ height: 0, opacity: 0 }}
-            transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+            transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
             className="overflow-hidden"
           >
-            <div className="px-4 md:pl-[290px] pb-3.5 pt-0.5 pr-6">
-              <div className="text-xs text-slate-600 bg-slate-50 border border-slate-200/80 rounded-lg px-3.5 py-2.5 leading-relaxed whitespace-pre-wrap">
-                <span className="font-medium text-slate-500 mr-1.5">Notes:</span>
-                {item.notes}
-              </div>
+            <div className="px-4 md:pl-[290px] pb-4 pt-1 pr-6 space-y-3">
+              {/* Current notes / latest remark */}
+              {hasNotes && (
+                <div className="text-xs text-slate-700 bg-slate-50 border border-slate-200/80 rounded-lg px-3.5 py-2.5 leading-relaxed whitespace-pre-wrap">
+                  <span className="font-medium text-slate-500 mr-1.5">
+                    {hasHistory ? 'Latest remarks:' : 'Notes:'}
+                  </span>
+                  {item.notes}
+                </div>
+              )}
+
+              {/* Chronological History Trail */}
+              {hasHistory && (
+                <div className="pt-1">
+                  <div className="flex items-center gap-1.5 text-[11px] font-medium text-slate-500 mb-2">
+                    <History className="h-3 w-3 text-slate-400" />
+                    <span>History Trail</span>
+                    <span className="text-slate-300">·</span>
+                    <span>Included in CSV & PDF exports</span>
+                  </div>
+
+                  {historyLoading ? (
+                    <div className="flex items-center gap-2 text-xs text-slate-400 py-1.5">
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      Loading previous entries…
+                    </div>
+                  ) : historyError ? (
+                    <div className="text-xs text-red-600 py-1">{historyError}</div>
+                  ) : (
+                    <ol className="relative space-y-2.5 ml-1.5 pl-4 border-l border-slate-200">
+                      {historyEntries.map((snap) => (
+                        <li key={snap.id} className="relative text-xs">
+                          <span
+                            aria-hidden="true"
+                            className="absolute -left-[20.5px] top-1.5 h-2 w-2 rounded-full bg-white border border-slate-300"
+                          />
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                            <span className="font-medium text-slate-700">
+                              {snap.entryKind}
+                            </span>
+                            <span className="text-slate-300">·</span>
+                            <span className="font-mono tabular-nums text-[11px] text-slate-500">
+                              {formatDisplayDate(snap.date)}
+                            </span>
+                            <span className="text-slate-300">·</span>
+                            <span className={`font-medium ${statusTextClass(snap.status)}`}>
+                              {snap.status}
+                            </span>
+                          </div>
+                          {snap.notes && (
+                            <p className="mt-0.5 text-slate-500 leading-relaxed whitespace-pre-wrap">
+                              {snap.notes}
+                            </p>
+                          )}
+                        </li>
+                      ))}
+                    </ol>
+                  )}
+                </div>
+              )}
             </div>
           </motion.div>
         )}
